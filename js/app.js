@@ -519,4 +519,862 @@
   colorDots.forEach(dot => {
     dot.addEventListener('click', () => {
       textColor = dot.dataset.color;
-      applyTextStyles
+      applyTextStyles();
+      saveSettings();
+    });
+  });
+
+  if (inputEvent) inputEvent.addEventListener('input', updateTexts);
+  if (inputSalon) inputSalon.addEventListener('input', updateTexts);
+  if (inputDate) inputDate.addEventListener('input', updateTexts);
+
+  if (logoUpload) {
+    logoUpload.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        if (!logoImg) return;
+        logoImg.src = ev.target.result;
+        logoImg.style.display = 'block';
+        logoImg.style.top = '5%';
+        logoImg.style.right = '5%';
+        logoImg.style.left = 'auto';
+        logoImg.style.width = '180px';
+        logoScale = 1;
+        try { localStorage.setItem('photobooth_logo_v2', ev.target.result); } catch (_) {}
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  if (btnClearLogo) {
+    btnClearLogo.addEventListener('click', () => {
+      if (logoImg) {
+        logoImg.src = '';
+        logoImg.style.display = 'none';
+      }
+      if (logoUpload) logoUpload.value = '';
+      localStorage.removeItem('photobooth_logo_v2');
+    });
+  }
+
+  // Edit mode & drag
+  const draggableEls = [textEvent, textSalon, textDate, logoImg].filter(Boolean);
+  draggableEls.forEach(el => {
+    el.addEventListener('pointerdown', (e) => {
+      selectedOverlay = el;
+      draggableEls.forEach(x => x.classList.remove('selected'));
+      el.classList.add('selected');
+      if (!isEditing) return;
+      dragTarget = el;
+      const rect = el.getBoundingClientRect();
+      dragOffset = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+      el.setPointerCapture(e.pointerId);
+    });
+
+    el.addEventListener('pointermove', (e) => {
+      if (!isEditing || dragTarget !== el || !overlays) return;
+      const parentRect = overlays.getBoundingClientRect();
+      const x = e.clientX - parentRect.left - dragOffset.x;
+      const y = e.clientY - parentRect.top - dragOffset.y;
+      el.style.left = `${Math.max(0, x)}px`;
+      el.style.top = `${Math.max(0, y)}px`;
+      el.style.right = 'auto';
+      el.style.bottom = 'auto';
+      el.style.transform = 'none';
+    });
+
+    el.addEventListener('pointerup', () => {
+      dragTarget = null;
+    });
+  });
+
+  if (btnEditMode) {
+    btnEditMode.addEventListener('click', () => {
+      isEditing = !isEditing;
+      btnEditMode.classList.toggle('active', isEditing);
+      if (textSizeControls) textSizeControls.classList.toggle('hidden', !isEditing);
+      if (overlays) overlays.classList.toggle('editing', isEditing);
+    });
+  }
+
+  function resizeSelectedOverlay(delta) {
+    const target = selectedOverlay || textEvent;
+    if (!target) return;
+    if (target === logoImg) {
+      logoScale = Math.max(0.4, Math.min(3, logoScale + delta * 0.15));
+      target.style.width = `${Math.round(180 * logoScale)}px`;
+    } else {
+      const currentSize = parseFloat(getComputedStyle(target).fontSize) || 36;
+      const nextSize = Math.max(14, Math.min(140, currentSize + delta * 4));
+      target.style.fontSize = `${nextSize}px`;
+    }
+  }
+
+  if (btnSizeMinus) btnSizeMinus.addEventListener('click', () => resizeSelectedOverlay(-1));
+  if (btnSizePlus) btnSizePlus.addEventListener('click', () => resizeSelectedOverlay(1));
+
+  // ========== BACKGROUNDS & CHROMA KEY ==========
+  function updateLiveSwitchUI() {
+    if (liveBgToggle) liveBgToggle.checked = liveBgEnabled;
+    if (liveBgLabel) liveBgLabel.textContent = liveBgEnabled ? 'ON' : 'OFF';
+  }
+
+  function highlightActiveBgTile() {
+    presetBtns.forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.custom-bg-item').forEach(el => el.classList.remove('active'));
+    if (activeBgType === 'none' || activeBgType === 'blur' || activeBgType === 'preset') {
+      const btn = document.querySelector(`.bg-thumb[data-preset="${activeBgId}"]`);
+      if (btn) btn.classList.add('active');
+    } else if (activeBgType === 'custom') {
+      const item = document.querySelector(`.custom-bg-item[data-custom-idx="${activeBgId}"]`);
+      if (item) item.classList.add('active');
+    }
+  }
+
+  function renderCustomBackgroundsList() {
+    if (!customBgsList || !customBgsWrap) return;
+    customBgsList.innerHTML = '';
+    if (customBackgrounds.length === 0) {
+      customBgsWrap.classList.add('hidden');
+      return;
+    }
+    customBgsWrap.classList.remove('hidden');
+
+    customBackgrounds.forEach((dataUrl, idx) => {
+      const item = document.createElement('div');
+      item.className = 'custom-bg-item';
+      item.dataset.customIdx = String(idx);
+      item.style.backgroundImage = `url(${dataUrl})`;
+
+      const delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'custom-bg-del';
+      delBtn.textContent = '×';
+      delBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        customBackgrounds.splice(idx, 1);
+        saveCustomBackgrounds();
+        if (activeBgType === 'custom' && Number(activeBgId) === idx) {
+          selectBackground('none', 'none', false);
+        } else if (activeBgType === 'custom' && Number(activeBgId) > idx) {
+          activeBgId = String(Number(activeBgId) - 1);
+          saveSettings();
+        }
+        renderCustomBackgroundsList();
+        highlightActiveBgTile();
+      });
+
+      item.addEventListener('click', () => selectBackground('custom', String(idx), true));
+      item.appendChild(delBtn);
+      customBgsList.appendChild(item);
+    });
+    highlightActiveBgTile();
+  }
+
+  function selectBackground(type, id, autoEnable = true) {
+    activeBgType = type;
+    activeBgId = id;
+    if (type === 'none') {
+      bgImage = null;
+      liveBgEnabled = false;
+    } else {
+      if (autoEnable) liveBgEnabled = true;
+      if (type === 'blur') bgImage = null;
+      else if (type === 'preset') bgImage = getPresetCanvas(id);
+      else if (type === 'custom') {
+        const dataUrl = customBackgrounds[Number(id)];
+        if (dataUrl) {
+          const img = new Image();
+          img.onload = () => { bgImage = img; };
+          img.src = dataUrl;
+        }
+      }
+    }
+    updateLiveSwitchUI();
+    highlightActiveBgTile();
+    saveSettings();
+    updateLivePipelineState();
+  }
+
+  if (liveBgToggle) {
+    liveBgToggle.addEventListener('change', () => {
+      liveBgEnabled = liveBgToggle.checked;
+      if (liveBgEnabled && activeBgType === 'none') {
+        activeBgType = 'blur';
+        activeBgId = 'blur';
+        highlightActiveBgTile();
+      }
+      updateLiveSwitchUI();
+      saveSettings();
+      updateLivePipelineState();
+    });
+  }
+
+  presetBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      const preset = btn.dataset.preset;
+      if (preset === 'none') selectBackground('none', 'none', false);
+      else if (preset === 'blur') selectBackground('blur', 'blur', true);
+      else selectBackground('preset', preset, true);
+    });
+  });
+
+  if (bgUpload) {
+    bgUpload.addEventListener('change', (e) => {
+      const file = e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = (ev) => {
+        const tempImg = new Image();
+        tempImg.onload = () => {
+          const maxDim = 1920;
+          let w = tempImg.width;
+          let h = tempImg.height;
+          if (w > maxDim || h > maxDim) {
+            if (w > h) { h = Math.round((h * maxDim) / w); w = maxDim; }
+            else { w = Math.round((w * maxDim) / h); h = maxDim; }
+          }
+          const c = document.createElement('canvas');
+          c.width = w;
+          c.height = h;
+          c.getContext('2d').drawImage(tempImg, 0, 0, w, h);
+          customBackgrounds.unshift(c.toDataURL('image/jpeg', 0.85));
+          if (customBackgrounds.length > 8) customBackgrounds.pop();
+          saveCustomBackgrounds();
+          renderCustomBackgroundsList();
+          selectBackground('custom', '0', true);
+        };
+        tempImg.src = ev.target.result;
+      };
+      reader.readAsDataURL(file);
+      bgUpload.value = '';
+    });
+  }
+
+  if (cutModeSelect) {
+    cutModeSelect.addEventListener('change', () => {
+      cutMode = cutModeSelect.value;
+      if (gsOptions) gsOptions.classList.toggle('hidden', cutMode !== 'greenscreen');
+      saveSettings();
+      updateLivePipelineState();
+    });
+  }
+
+  keyBtns.forEach(btn => {
+    btn.addEventListener('click', () => {
+      keyBtns.forEach(b => b.classList.remove('active'));
+      btn.classList.add('active');
+      gsKeyColor = btn.dataset.key;
+      saveSettings();
+    });
+  });
+
+  if (gsToleranceSlider) {
+    gsToleranceSlider.addEventListener('input', () => {
+      gsTolerance = parseInt(gsToleranceSlider.value, 10);
+      if (gsToleranceVal) gsToleranceVal.textContent = gsTolerance;
+      saveSettings();
+    });
+  }
+
+  if (gsSoftSlider) {
+    gsSoftSlider.addEventListener('input', () => {
+      gsSoft = parseInt(gsSoftSlider.value, 10);
+      if (gsSoftVal) gsSoftVal.textContent = gsSoft;
+      saveSettings();
+    });
+  }
+
+  function chromaKey(fgData, bgData, keyRgb, tol, soft) {
+    const d = fgData.data;
+    const b = bgData.data;
+    const [kr, kg, kb] = keyRgb;
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i], g = d[i + 1], bl = d[i + 2];
+      const dist = Math.hypot(r - kr, g - kg, bl - kb);
+      if (dist < tol) {
+        d[i] = b[i];
+        d[i + 1] = b[i + 1];
+        d[i + 2] = b[i + 2];
+      } else if (dist < tol + soft) {
+        const t = (dist - tol) / Math.max(1, soft);
+        d[i] = Math.round(b[i] * (1 - t) + r * t);
+        d[i + 1] = Math.round(b[i + 1] * (1 - t) + g * t);
+        d[i + 2] = Math.round(b[i + 2] * (1 - t) + bl * t);
+      }
+    }
+  }
+
+  async function initAutoCut() {
+    if (autocutReady || selfieSegmentation) return;
+    if (typeof SelfieSegmentation === 'undefined') {
+      if (autocutStatus) {
+        autocutStatus.style.display = 'block';
+        autocutStatus.textContent = 'Auto Cut AI: librăria nu s-a încărcat.';
+      }
+      return;
+    }
+    try {
+      if (autocutStatus) {
+        autocutStatus.style.display = 'block';
+        autocutStatus.textContent = 'Auto Cut AI: se încarcă modelul live...';
+      }
+      selfieSegmentation = new SelfieSegmentation({
+        locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/${file}`
+      });
+      selfieSegmentation.setOptions({ modelSelection: 1, selfieMode: false });
+      selfieSegmentation.onResults((results) => {
+        latestSegmentationMask = results.segmentationMask;
+        isSendingFrame = false;
+      });
+      await selfieSegmentation.initialize();
+      autocutReady = true;
+      if (autocutStatus) autocutStatus.textContent = 'Auto Cut AI: activ ✓ (live pe ecran)';
+    } catch (err) {
+      console.error(err);
+      if (autocutStatus) autocutStatus.textContent = 'Auto Cut AI: eroare la încărcare model';
+      autocutReady = false;
+    }
+  }
+
+  function drawCoverSource(ctx, source, w, h) {
+    const sw0 = source.videoWidth || source.width;
+    const sh0 = source.videoHeight || source.height;
+    if (!sw0 || !sh0) return;
+    const srcRatio = sw0 / sh0;
+    const dstRatio = w / h;
+    let sx = 0, sy = 0, sw = sw0, sh = sh0;
+    if (srcRatio > dstRatio) {
+      sw = sh0 * dstRatio;
+      sx = (sw0 - sw) / 2;
+    } else {
+      sh = sw0 / dstRatio;
+      sy = (sh0 - sh) / 2;
+    }
+    ctx.drawImage(source, sx, sy, sw, sh, 0, 0, w, h);
+  }
+
+  const offPersonCanvas = document.createElement('canvas');
+  const offPersonCtx = offPersonCanvas.getContext('2d');
+  const offBgCanvas = document.createElement('canvas');
+  const offBgCtx = offBgCanvas.getContext('2d', { willReadFrequently: true });
+
+  function compositeFrameToContext(targetCtx, w, h) {
+    if (!liveBgEnabled || activeBgType === 'none') {
+      targetCtx.drawImage(video, 0, 0, w, h);
+      return;
+    }
+
+    if (offBgCanvas.width !== w || offBgCanvas.height !== h) {
+      offBgCanvas.width = w;
+      offBgCanvas.height = h;
+    }
+    offBgCtx.clearRect(0, 0, w, h);
+
+    if (activeBgType === 'blur') {
+      offBgCtx.save();
+      offBgCtx.filter = 'blur(18px)';
+      offBgCtx.drawImage(video, -24, -24, w + 48, h + 48);
+      offBgCtx.restore();
+    } else if (bgImage) {
+      drawCoverSource(offBgCtx, bgImage, w, h);
+    } else {
+      offBgCtx.drawImage(video, 0, 0, w, h);
+    }
+
+    if (cutMode === 'greenscreen') {
+      targetCtx.drawImage(video, 0, 0, w, h);
+      const fgData = targetCtx.getImageData(0, 0, w, h);
+      const bgData = offBgCtx.getImageData(0, 0, w, h);
+      const keyRgb = gsKeyColor === 'green' ? [0, 177, 64] : [0, 71, 187];
+      chromaKey(fgData, bgData, keyRgb, gsTolerance, gsSoft);
+      targetCtx.putImageData(fgData, 0, 0);
+    } else {
+      targetCtx.drawImage(offBgCanvas, 0, 0, w, h);
+      if (latestSegmentationMask) {
+        if (offPersonCanvas.width !== w || offPersonCanvas.height !== h) {
+          offPersonCanvas.width = w;
+          offPersonCanvas.height = h;
+        }
+        offPersonCtx.clearRect(0, 0, w, h);
+        offPersonCtx.drawImage(video, 0, 0, w, h);
+        offPersonCtx.globalCompositeOperation = 'destination-in';
+        offPersonCtx.drawImage(latestSegmentationMask, 0, 0, w, h);
+        offPersonCtx.globalCompositeOperation = 'source-over';
+        targetCtx.drawImage(offPersonCanvas, 0, 0, w, h);
+      } else {
+        targetCtx.drawImage(video, 0, 0, w, h);
+      }
+    }
+  }
+
+  function updateLivePipelineState() {
+    const useLiveCanvas = Boolean(liveBgEnabled && activeBgType !== 'none' && stream);
+    if (liveCanvas) liveCanvas.classList.toggle('hidden', !useLiveCanvas);
+    if (useLiveCanvas && cutMode === 'autocut') initAutoCut();
+    if (useLiveCanvas && !liveRenderRunning) {
+      liveRenderRunning = true;
+      requestAnimationFrame(renderLiveLoop);
+    }
+  }
+
+  async function renderLiveLoop() {
+    if (!liveBgEnabled || activeBgType === 'none' || !stream) {
+      liveRenderRunning = false;
+      if (liveCanvas) liveCanvas.classList.add('hidden');
+      return;
+    }
+
+    if (video.videoWidth > 0 && video.readyState >= 2) {
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      if (liveCanvas.width !== w || liveCanvas.height !== h) {
+        liveCanvas.width = w;
+        liveCanvas.height = h;
+      }
+
+      if (cutMode === 'autocut' && autocutReady && selfieSegmentation && !isSendingFrame) {
+        isSendingFrame = true;
+        try { await selfieSegmentation.send({ image: video }); } catch (_) { isSendingFrame = false; }
+      }
+
+      compositeFrameToContext(liveCtx, w, h);
+    }
+
+    requestAnimationFrame(renderLiveLoop);
+  }
+
+  // ========== CAPTURE & OVERLAYS ON FINAL PHOTO ==========
+  function drawHtmlOverlaysToCanvas(ctx, w, h) {
+    if (!overlays) return;
+    const parentRect = overlays.getBoundingClientRect();
+    if (!parentRect.width || !parentRect.height) return;
+
+    const scaleX = w / parentRect.width;
+    const scaleY = h / parentRect.height;
+
+    [textEvent, textSalon, textDate].forEach(el => {
+      if (!el || !el.textContent) return;
+      const rect = el.getBoundingClientRect();
+      if (!rect.width && !rect.height) return;
+      const cs = getComputedStyle(el);
+      const fontSize = parseFloat(cs.fontSize) || 32;
+
+      ctx.save();
+      ctx.font = `${cs.fontWeight || '700'} ${fontSize * scaleY}px ${textFontFamily}`;
+      ctx.fillStyle = textColor;
+      ctx.textBaseline = 'top';
+      ctx.shadowColor = 'rgba(0,0,0,0.65)';
+      ctx.shadowBlur = 8 * scaleY;
+      ctx.shadowOffsetX = 2 * scaleX;
+      ctx.shadowOffsetY = 2 * scaleY;
+
+      const x = (rect.left - parentRect.left) * scaleX;
+      const y = (rect.top - parentRect.top) * scaleY;
+      ctx.fillText(el.textContent, x, y);
+      ctx.restore();
+    });
+
+    if (logoImg && logoImg.style.display !== 'none' && logoImg.complete && logoImg.naturalWidth > 0) {
+      const rect = logoImg.getBoundingClientRect();
+      const x = (rect.left - parentRect.left) * scaleX;
+      const y = (rect.top - parentRect.top) * scaleY;
+      const lw = rect.width * scaleX;
+      const lh = rect.height * scaleY;
+      ctx.drawImage(logoImg, x, y, lw, lh);
+    }
+  }
+
+  function runCountdown(seconds) {
+    return new Promise((resolve) => {
+      if (!countdownEl || seconds <= 0) return resolve();
+      let current = seconds;
+      countdownEl.textContent = String(current);
+      countdownEl.classList.remove('hidden');
+
+      const interval = setInterval(() => {
+        current--;
+        if (current <= 0) {
+          clearInterval(interval);
+          countdownEl.classList.add('hidden');
+          resolve();
+        } else {
+          countdownEl.textContent = String(current);
+        }
+      }, 1000);
+    });
+  }
+
+  async function capturePhoto() {
+    if (isCapturing) return;
+    if (!stream || video.videoWidth === 0) {
+      alert('Pornește mai întâi camera!');
+      return;
+    }
+    isCapturing = true;
+    stopSlideshow();
+
+    try {
+      await runCountdown(timerSeconds);
+
+      if (flashEl) {
+        flashEl.classList.add('active');
+        setTimeout(() => flashEl.classList.remove('active'), 220);
+      }
+
+      const w = video.videoWidth;
+      const h = video.videoHeight;
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext('2d');
+
+      // Mirror like selfie preview
+      ctx.save();
+      ctx.translate(w, 0);
+      ctx.scale(-1, 1);
+      if (liveBgEnabled && activeBgType !== 'none') {
+        compositeFrameToContext(ctx, w, h);
+      } else {
+        ctx.drawImage(video, 0, 0, w, h);
+      }
+      ctx.restore();
+
+      drawHtmlOverlaysToCanvas(ctx, w, h);
+
+      const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      lastCaptureDataUrl = dataUrl;
+      photos.push({
+        dataUrl,
+        timestamp: new Date().toISOString(),
+        event: inputEvent ? inputEvent.value : '',
+        salon: inputSalon ? inputSalon.value : '',
+        date: inputDate ? inputDate.value : ''
+      });
+
+      if (resultPhoto) resultPhoto.src = dataUrl;
+      if (qrModal) qrModal.classList.add('hidden');
+      if (resultScreen) resultScreen.classList.remove('hidden');
+    } finally {
+      isCapturing = false;
+      resetIdleTimer();
+    }
+  }
+
+  if (btnCapture) btnCapture.addEventListener('click', capturePhoto);
+  if (btnPermanentPhoto) btnPermanentPhoto.addEventListener('click', capturePhoto);
+
+  // ========== RESULT ACTIONS & CLOUDINARY QR ==========
+  if (btnDownload) {
+    btnDownload.addEventListener('click', () => {
+      if (!lastCaptureDataUrl) return;
+      const a = document.createElement('a');
+      a.href = lastCaptureDataUrl;
+      a.download = `photobooth-${Date.now()}.jpg`;
+      a.click();
+    });
+  }
+
+  if (btnPrint) {
+    btnPrint.addEventListener('click', () => {
+      if (!lastCaptureDataUrl) return;
+      const win = window.open('', '_blank');
+      if (!win) return;
+      win.document.write(`<html><body style="margin:0;display:flex;justify-content:center;align-items:center;"><img src="${lastCaptureDataUrl}" style="max-width:100%;max-height:100vh;" onload="window.print();window.close();" /></body></html>`);
+      win.document.close();
+    });
+  }
+
+  async function uploadPhotoToCloudinary(dataUrl) {
+    const cName = (inputCloudName ? inputCloudName.value.trim() : cloudName) || '';
+    const uPreset = (inputUploadPreset ? inputUploadPreset.value.trim() : uploadPreset) || '';
+    if (!cName || !uPreset) return null;
+
+    const cacheKey = `${cName}::${uPreset}::${dataUrl.slice(-80)}::${dataUrl.length}`;
+    if (uploadedPhotoUrls[cacheKey]) return uploadedPhotoUrls[cacheKey];
+
+    const formData = new FormData();
+    formData.append('file', dataUrl);
+    formData.append('upload_preset', uPreset);
+
+    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cName)}/image/upload`, {
+      method: 'POST',
+      body: formData
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      throw new Error(`Cloudinary ${res.status}: ${errText}`);
+    }
+
+    const data = await res.json();
+    if (!data.secure_url) throw new Error('Lipsă secure_url');
+    uploadedPhotoUrls[cacheKey] = data.secure_url;
+    return data.secure_url;
+  }
+
+  function renderQrToCanvas(value, captionText, subcaptionText) {
+    if (qrCaption) qrCaption.textContent = captionText || 'Cod QR poză';
+    if (qrSubcaption) qrSubcaption.textContent = subcaptionText || '';
+    if (!qrCanvas) return;
+
+    if (typeof QRCode !== 'undefined' && QRCode.toCanvas) {
+      QRCode.toCanvas(qrCanvas, value, {
+        width: 220,
+        margin: 2,
+        errorCorrectionLevel: 'M'
+      }, (err) => {
+        if (err) console.error('QR error:', err);
+      });
+    }
+  }
+
+  if (btnQr) {
+    btnQr.addEventListener('click', async () => {
+      const photoData = lastCaptureDataUrl || (resultPhoto ? resultPhoto.src : '');
+      if (!photoData) {
+        alert('Nu există nicio fotografie capturată.');
+        return;
+      }
+
+      if (qrModal) qrModal.classList.remove('hidden');
+      const prevLabel = btnQr.textContent;
+      btnQr.disabled = true;
+      btnQr.textContent = '⏳ Încarc QR...';
+
+      try {
+        const url = await uploadPhotoToCloudinary(photoData);
+        if (url) {
+          renderQrToCanvas(url, 'Scanează pentru poză', url);
+        } else {
+          const localInfo = `PhotoBooth | ${(inputEvent && inputEvent.value) || 'Eveniment'} | Fișier salvat local`;
+          renderQrToCanvas(localInfo, 'Mod local (fără Cloudinary)', 'Completează Cloud Name & Preset pentru link direct');
+        }
+      } catch (err) {
+        console.error(err);
+        const errInfo = `PhotoBooth | ${(inputEvent && inputEvent.value) || 'Eveniment'} | Eroare upload`;
+        renderQrToCanvas(errInfo, 'Eroare la încărcarea pe Cloudinary', 'Verifică Cloud Name și Preset-ul Unsigned');
+      } finally {
+        btnQr.disabled = false;
+        btnQr.textContent = prevLabel || '📱 QR Code';
+      }
+    });
+  }
+
+  if (btnCloseQr) {
+    btnCloseQr.addEventListener('click', () => {
+      if (qrModal) qrModal.classList.add('hidden');
+    });
+  }
+
+  if (btnWhatsapp) {
+    btnWhatsapp.addEventListener('click', async () => {
+      const photoData = lastCaptureDataUrl || (resultPhoto ? resultPhoto.src : '');
+      if (!photoData) return;
+      try {
+        const url = await uploadPhotoToCloudinary(photoData);
+        const msg = url
+          ? `Fotografia ta de la eveniment: ${url}`
+          : `Fotografia ta de la ${(inputEvent && inputEvent.value) || 'eveniment'} a fost salvată pe dispozitiv.`;
+        window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
+      } catch (_) {
+        window.open(`https://wa.me/?text=${encodeURIComponent('Fotografia ta de la eveniment a fost capturată!')}`, '_blank');
+      }
+    });
+  }
+
+  if (btnRetake) {
+    btnRetake.addEventListener('click', () => {
+      if (qrModal) qrModal.classList.add('hidden');
+      if (resultScreen) resultScreen.classList.add('hidden');
+      resetIdleTimer();
+    });
+  }
+
+  if (btnDone) {
+    btnDone.addEventListener('click', () => {
+      if (qrModal) qrModal.classList.add('hidden');
+      if (resultScreen) resultScreen.classList.add('hidden');
+      resetIdleTimer();
+    });
+  }
+
+  // ========== PANEL, FULLSCREEN, TIMER & SLIDESHOW ==========
+  if (btnHidePanel) {
+    btnHidePanel.addEventListener('click', () => {
+      if (controlPanel) controlPanel.classList.add('hidden');
+      if (btnShowPanel) btnShowPanel.classList.remove('hidden');
+    });
+  }
+
+  if (btnShowPanel) {
+    btnShowPanel.addEventListener('click', () => {
+      if (controlPanel) controlPanel.classList.remove('hidden');
+      if (btnShowPanel) btnShowPanel.classList.add('hidden');
+    });
+  }
+
+  if (btnFullscreen) {
+    btnFullscreen.addEventListener('click', () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.().catch(() => {});
+      } else {
+        document.exitFullscreen?.().catch(() => {});
+      }
+    });
+  }
+
+  if (timerSlider) {
+    timerSlider.addEventListener('input', () => {
+      timerSeconds = parseInt(timerSlider.value, 10);
+      if (timerValue) timerValue.textContent = timerSeconds;
+      saveSettings();
+    });
+  }
+
+  if (inputCloudName) inputCloudName.addEventListener('change', saveSettings);
+  if (inputUploadPreset) inputUploadPreset.addEventListener('change', saveSettings);
+
+  function stopSlideshow() {
+    if (slideshowInterval) {
+      clearInterval(slideshowInterval);
+      slideshowInterval = null;
+    }
+    if (slideshow) slideshow.classList.add('hidden');
+    if (idleHint) idleHint.classList.add('hidden');
+  }
+
+  function startSlideshow() {
+    if (photos.length === 0 || !slideshow || !slideImg) return;
+    slideshow.classList.remove('hidden');
+    slideIndex = 0;
+    const showNext = () => {
+      const p = photos[slideIndex % photos.length];
+      slideImg.src = p.dataUrl;
+      if (slideCaption) slideCaption.textContent = [p.event, p.salon, p.date].filter(Boolean).join(' • ');
+      slideIndex++;
+    };
+    showNext();
+    slideshowInterval = setInterval(showNext, 4000);
+  }
+
+  function resetIdleTimer() {
+    stopSlideshow();
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => {
+      if (resultScreen && !resultScreen.classList.contains('hidden')) return;
+      if (photos.length > 0) startSlideshow();
+      else if (idleHint) idleHint.classList.remove('hidden');
+    }, 60000);
+  }
+
+  ['pointerdown', 'keydown'].forEach(ev => {
+    document.addEventListener(ev, () => {
+      if (slideshow && !slideshow.classList.contains('hidden')) stopSlideshow();
+      resetIdleTimer();
+    });
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && document.activeElement.tagName !== 'INPUT') {
+      capturePhoto();
+    }
+  });
+
+  // ========== RESTORE SAVED SETTINGS ON STARTUP ==========
+  function loadSavedState() {
+    try {
+      const rawCustom = localStorage.getItem('photobooth_custom_bgs_v2');
+      if (rawCustom) {
+        const parsedCustom = JSON.parse(rawCustom);
+        if (Array.isArray(parsedCustom)) customBackgrounds = parsedCustom;
+      }
+    } catch (_) {}
+    renderCustomBackgroundsList();
+
+    try {
+      const savedLogo = localStorage.getItem('photobooth_logo_v2');
+      if (savedLogo && logoImg) {
+        logoImg.src = savedLogo;
+        logoImg.style.display = 'block';
+        logoImg.style.top = '5%';
+        logoImg.style.right = '5%';
+        logoImg.style.left = 'auto';
+        logoImg.style.width = '180px';
+      }
+    } catch (_) {}
+
+    try {
+      const raw = localStorage.getItem('photobooth_settings_v2');
+      if (!raw) return;
+      const s = JSON.parse(raw);
+
+      if (typeof s.timerSeconds === 'number') {
+        timerSeconds = s.timerSeconds;
+        if (timerSlider) timerSlider.value = timerSeconds;
+        if (timerValue) timerValue.textContent = timerSeconds;
+      }
+      if (s.textFontFamily) textFontFamily = s.textFontFamily;
+      if (s.textColor) textColor = s.textColor;
+
+      if (s.cloudName) {
+        cloudName = s.cloudName;
+        if (inputCloudName) inputCloudName.value = s.cloudName;
+      }
+      if (s.uploadPreset) {
+        uploadPreset = s.uploadPreset;
+        if (inputUploadPreset) inputUploadPreset.value = s.uploadPreset;
+      }
+
+      if (typeof s.event === 'string' && inputEvent) inputEvent.value = s.event;
+      if (typeof s.salon === 'string' && inputSalon) inputSalon.value = s.salon;
+      if (typeof s.date === 'string' && inputDate) inputDate.value = s.date;
+
+      if (s.cutMode) {
+        cutMode = s.cutMode;
+        if (cutModeSelect) cutModeSelect.value = cutMode;
+        if (gsOptions) gsOptions.classList.toggle('hidden', cutMode !== 'greenscreen');
+      }
+      if (s.gsKeyColor) {
+        gsKeyColor = s.gsKeyColor;
+        keyBtns.forEach(b => b.classList.toggle('active', b.dataset.key === gsKeyColor));
+      }
+      if (typeof s.gsTolerance === 'number') {
+        gsTolerance = s.gsTolerance;
+        if (gsToleranceSlider) gsToleranceSlider.value = gsTolerance;
+        if (gsToleranceVal) gsToleranceVal.textContent = gsTolerance;
+      }
+      if (typeof s.gsSoft === 'number') {
+        gsSoft = s.gsSoft;
+        if (gsSoftSlider) gsSoftSlider.value = gsSoft;
+        if (gsSoftVal) gsSoftVal.textContent = gsSoft;
+      }
+
+      updateTexts();
+
+      if (s.activeBgType && s.activeBgType !== 'none') {
+        selectBackground(s.activeBgType, String(s.activeBgId || 'blur'), Boolean(s.liveBgEnabled));
+      } else {
+        liveBgEnabled = Boolean(s.liveBgEnabled);
+        updateLiveSwitchUI();
+        highlightActiveBgTile();
+      }
+    } catch (e) {
+      console.warn('Could not restore settings', e);
+    }
+  }
+
+  // Paint preset thumbnails
+  ['gala', 'neon', 'redcarpet', 'tropical'].forEach(name => {
+    const btn = document.querySelector(`.bg-thumb[data-preset="${name}"]`);
+    if (btn) {
+      const thumbCanvas = getPresetCanvas(name);
+      btn.style.backgroundImage = `url(${thumbCanvas.toDataURL('image/jpeg', 0.6)})`;
+    }
+  });
+
+  loadSavedState();
+  listCameras(false);
+  resetIdleTimer();
+})();
