@@ -2,12 +2,7 @@
 // Generare QR Code – izolat de restul aplicației
 
 window.PhotoBoothQR = (function () {
-  /**
-   * Generează un QR pe un canvas
-   * @param {HTMLCanvasElement} canvas
-   * @param {string} value - textul / URL-ul de codificat
-   * @param {object} options
-   */
+
   function render(canvas, value, options = {}) {
     if (!canvas) {
       console.error('[QR] Canvas lipsă');
@@ -60,7 +55,7 @@ window.PhotoBoothQR = (function () {
           return;
         }
 
-        // Forțăm din nou dimensiunea (unele browsere o resetează)
+        // Forțăm din nou dimensiunea
         canvas.style.width = size + 'px';
         canvas.style.height = size + 'px';
         canvas.style.maxWidth = '100%';
@@ -70,9 +65,6 @@ window.PhotoBoothQR = (function () {
     );
   }
 
-  /**
-   * Helper pentru aplicația ta – actualizează și textele de pe card
-   */
   function renderToCard(options = {}) {
     const canvas = document.getElementById('qr-canvas');
     const caption = document.getElementById('qr-caption');
@@ -94,7 +86,6 @@ window.PhotoBoothQR = (function () {
     });
   }
 
-  // Expunem API-ul public
   return {
     render,
     renderToCard
