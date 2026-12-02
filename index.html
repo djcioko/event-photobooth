@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="ro">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <title>Event PhotoBooth</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Cormorant+Garamond:ital,wght@0,700;1,700&family=Montserrat:wght@700;800&family=Pacifico&family=Playfair+Display:ital,wght@0,700;1,700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <!-- QR Code library -->
+  <script src="https://cdn.jsdelivr.net/npm/qrcode@1.5.3/build/qrcode.min.js"></script>
+  <!-- MediaPipe Selfie Segmentation for Auto Cut -->
+  <script src="https://cdn.jsdelivr.net/npm/@mediapipe/selfie_segmentation/selfie_segmentation.js" crossorigin="anonymous"></script>
+</head>
+<body>
+  <!-- Fullscreen video + overlays -->
+  <div id="stage">
+    <video id="camera" autoplay playsinline muted></video>
+    <canvas id="liveCanvas" class="hidden"></canvas>
+    <canvas id="captureCanvas" style="display:none;"></canvas>
+
+    <!-- Overlays container (text + logo) -->
+    <div id="overlays">
+      <div id="text-event" class="overlay-text" data-type="text">Eveniment</div>
+      <div id="text-salon" class="overlay-text" data-type="text">Salon</div>
+      <div id="text-date" class="overlay-text" data-type="text">Data</div>
+      <img id="logo-overlay" class="overlay-img" src="" alt="Logo" style="display:none;" />
+    </div>
+
+    <!-- Countdown big number -->
+    <div id="countdown" class="hidden">3</div>
+
+    <!-- Flash effect -->
+    <div id="flash"></div>
+  </div>
+
+  <!-- Result / Review screen -->
+  <div id="result-screen" class="hidden">
+    <div id="result-showcase">
+      <img id="result-photo" alt="Poză capturată" />
+      <div id="qr-side-card" class="hidden">
+        <canvas id="qr-canvas"></canvas>
+        <p id="qr-caption">Cod QR poză</p>
+        <small id="qr-subcaption">Scanează pentru detalii poză</small>
+        <button type="button" id="btn-close-qr">Închide QR</button>
+      </div>
+    </div>
+    <div id="result-actions">
+      <button id="btn-download" class="action-btn">⬇️ Descarcă</button>
+      <button id="btn-whatsapp" class="action-btn whatsapp">📱 WhatsApp</button>
+      <button id="btn-print" class="action-btn">🖨️ Printează</button>
+      <button id="btn-qr" class="action-btn">📱 QR Code</button>
+      <button id="btn-retake" class="action-btn secondary">🔄 Refă</button>
+      <button id="btn-done" class="action-btn primary">✅ Gata</button>
+    </div>
+  </div>
+
+  <!-- Slideshow (idle) -->
+  <div id="slideshow" class="hidden">
+    <img id="slide-img" alt="Slideshow" />
+    <div id="slide-caption"></div>
+  </div>
+
+  <!-- Control Panel (bottom-left) -->
+  <div id="control-panel">
+    <div class="panel-header">
+      <h3>Control Board</h3>
+      <button id="btn-hide-panel" title="Ascunde setări">👁️ Ascunde</button>
+    </div>
+
+    <div class="panel-section">
+      <label>Cameră dispozitiv</label>
+      <div class="camera-select-row">
+        <select id="camera-select">
+          <option value="">Selectează camera...</option>
+        </select>
+        <button type="button" id="btn-refresh-cameras" class="panel-btn small icon-btn" title="Reîmprospătează lista de camere">🔄</button>
+      </div>
+      <button id="btn-start-camera" class="panel-btn">▶ Pornește cameră</button>
+    </div>
+
+    <div class="panel-section">
+      <label>Nume eveniment</label>
+      <input type="text" id="input-event" placeholder="ex: Nunta Ana & Ion" />
+      <label>Nume salon / locație</label>
+      <input type="text" id="input-salon" placeholder="ex: Salon Royal" />
+      <label>Data / An</label>
+      <input type="text" id="input-date" placeholder="ex: 24.11.2026" />
+
+      <div class="style-row">
+        <div>
+          <label for="select-text-font">Font texte</label>
+          <select id="select-text-font">
+            <option value="system-ui, sans-serif">Modern Sans</option>
+            <option value="'Montserrat', sans-serif">Bold Event</option>
+            <option value="'Playfair Display', serif">Elegant Serif</option>
+            <option value="'Cormorant Garamond', serif">Luxury Italic</option>
+            <option value="'Pacifico', cursive">Script / Party</option>
+          </select>
+        </div>
+        <div>
+          <label for="input-text-color">Culoare texte</label>
+          <div class="color-picker-wrap">
+            <input type="color" id="input-text-color" value="#ffffff" title="Alege culoarea textelor" />
+            <div class="quick-colors">
+              <button type="button" class="color-dot active" data-color="#ffffff" style="background:#ffffff;" title="Alb"></button>
+              <button type="button" class="color-dot" data-color="#ffd54f" style="background:#ffd54f;" title="Auriu"></button>
+              <button type="button" class="color-dot" data-color="#00e5ff" style="background:#00e5ff;" title="Cyan"></button>
+              <button type="button" class="color-dot" data-color="#ff4081" style="background:#ff4081;" title="Roz Neon"></button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <label>Logo / PNG (scalabil)</label>
+      <input type="file" id="logo-upload" accept="image/png,image/jpeg,image/webp" />
+      <button id="btn-clear-logo" class="panel-btn small">Șterge logo</button>
+    </div>
+
+    <!-- FUNDAL LIVE + PRESETURI (STIL GOOGLE MEET) -->
+    <div class="panel-section" id="greenscreen-section">
+      <div class="bg-header-row">
+        <label style="margin:0;">🎬 Fundal Virtual (Stil Meet)</label>
+        <label class="switch-wrap" title="Activează sau dezactivează fundalul live pe ecran">
+          <input type="checkbox" id="live-bg-toggle" />
+          <span class="switch-slider"></span>
+          <span id="live-bg-label" class="switch-text">OFF</span>
+        </label>
+      </div>
+      <p class="hint">Alege un fundal prestabilit sau încarcă unul propriu. Când e ON, îl vezi live pe ecran și în poză.</p>
+
+      <!-- Galerie Fundaluri Prestabilite + Upload -->
+      <div id="bg-presets-grid" class="bg-presets-grid">
+        <button type="button" class="bg-thumb active" data-preset="none" title="Fără fundal (cameră reală)">
+          <span>🚫</span>
+          <small>Real</small>
+        </button>
+        <button type="button" class="bg-thumb" data-preset="blur" title="Estompare fundal (Blur Meet)">
+          <span>💧</span>
+          <small>Blur</small>
+        </button>
+        <button type="button" class="bg-thumb" data-preset="gala" title="Nuntă / Gală Auriu">
+          <span>✨</span>
+          <small>Gală</small>
+        </button>
+        <button type="button" class="bg-thumb" data-preset="neon" title="Petrecere Neon Stage">
+          <span>🎆</span>
+          <small>Party</small>
+        </button>
+        <button type="button" class="bg-thumb" data-preset="redcarpet" title="Covor Roșu VIP">
+          <span>🌟</span>
+          <small>VIP</small>
+        </button>
+        <button type="button" class="bg-thumb" data-preset="tropical" title="Plajă / Vacanță">
+          <span>🌴</span>
+          <small>Plajă</small>
+        </button>
+        <label for="bg-upload" class="bg-thumb upload-tile" title="Încarcă fundal propriu">
+          <span>➕</span>
+          <small>Upload</small>
+        </label>
+      </div>
+
+      <input type="file" id="bg-upload" accept="image/png,image/jpeg,image/webp" style="display:none;" />
+
+      <!-- Fundaluri încărcate de utilizator -->
+      <div id="custom-bgs-wrap" class="custom-bgs-wrap hidden">
+        <label>Fundalurile tale încărcate:</label>
+        <div id="custom-bgs-list" class="custom-bgs-list"></div>
+      </div>
+
+      <label style="margin-top:8px;">Mod decupare (Cut)</label>
+      <select id="cut-mode">
+        <option value="autocut">Auto Cut AI (fără ecran verde – perete alb ok)</option>
+        <option value="greenscreen">Green / Blue Screen (Chroma Key)</option>
+      </select>
+
+      <div id="gs-options" class="gs-options hidden">
+        <label>Culoare cheie</label>
+        <div class="key-color-btns">
+          <button type="button" class="key-btn active" data-key="green">Verde</button>
+          <button type="button" class="key-btn" data-key="blue">Albastru</button>
+        </div>
+        <label>Sensibilitate: <span id="gs-tolerance-val">40</span></label>
+        <input type="range" id="gs-tolerance" min="10" max="120" value="40" />
+        <label>Soft edge: <span id="gs-soft-val">15</span></label>
+        <input type="range" id="gs-soft" min="0" max="40" value="15" />
+      </div>
+      <p id="autocut-status" class="hint" style="display:none;">Auto Cut AI: pregătit</p>
+    </div>
+
+    <div class="panel-section">
+      <label>Timer (secunde): <span id="timer-value">3</span></label>
+      <input type="range" id="timer-slider" min="1" max="10" value="3" />
+    </div>
+
+    <div class="panel-section">
+      <label>Mod edit layout</label>
+      <button id="btn-edit-mode" class="panel-btn">✏️ Activează edit (mută + mărime)</button>
+      <div id="text-size-controls" class="text-size-controls hidden">
+        <p class="hint">Atinge un text/logo pe ecran, apoi folosește butoanele:</p>
+        <div class="size-btns">
+          <button type="button" id="btn-size-minus" class="panel-btn small">➖ Mai mic</button>
+          <button type="button" id="btn-size-plus" class="panel-btn small">➕ Mai mare</button>
+        </div>
+        <p class="hint">Sau trage elementul cu degetul pentru a-l muta.</p>
+      </div>
+    </div>
+
+    <div class="panel-section">
+      <label>☁️ Cloudinary QR Foto (opțional)</label>
+      <input type="text" id="input-cloud-name" placeholder="Cloud Name (ex: dxyz123)" />
+      <input type="text" id="input-upload-preset" placeholder="Unsigned Preset (ex: photobooth_qr)" />
+      <p class="hint">Dacă completezi ambele câmpuri, QR-ul deschide direct poza pe telefon.</p>
+    </div>
+
+    <div class="panel-section">
+      <button id="btn-capture" class="panel-btn primary big">📸 FA POZA</button>
+    </div>
+  </div>
+
+  <!-- Floating buttons (always visible when panel hidden) -->
+  <button id="btn-show-panel" class="floating-btn hidden" title="Arată control">⚙️</button>
+  <button id="btn-fullscreen" class="floating-btn blue" title="Fullscreen">⛶</button>
+
+  <!-- Buton permanent rotund FOTO -->
+  <button id="btn-permanent-photo" type="button" title="Fă poza (sau apasă Enter)">FOTO</button>
+
+  <!-- Idle hint -->
+  <div id="idle-hint" class="hidden">Atinge ecranul pentru a începe</div>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
