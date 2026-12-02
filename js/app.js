@@ -39,7 +39,7 @@
   // ========== DOM ==========
   const video = document.getElementById('camera');
   const liveCanvas = document.getElementById('liveCanvas');
-  const liveCtx = liveCanvas.getContext('2d', { willReadFrequently: true });
+  const liveCtx = liveCanvas?.getContext('2d', { willReadFrequently: true });
   const canvas = document.getElementById('captureCanvas');
   const overlays = document.getElementById('overlays');
   const textEvent = document.getElementById('text-event');
@@ -242,47 +242,77 @@
     return c;
   }
 
-  // ========== CAMERA ==========
+  // ========== CAMERA (îmbunătățit) ==========
   let freezeCheckInterval = null;
   let lastFrameTime = 0;
   let reconnectAttempts = 0;
   let reconnectTimer = null;
 
-  async function requestTemporaryPermission() {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return false;
+  function isSecureContext() {
+    return window.isSecureContext || location.protocol === 'https:' || location.hostname === 'localhost' || location.hostname === '127.0.0.1';
+  }
+
+  async function requestCameraPermission() {
+    if (!navigator.mediaDevices?.getUserMedia) return false;
+
     const tries = [
+      { video: { facingMode: 'user', width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
       { video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
       { video: true, audio: false }
     ];
-    for (const c of tries) {
+
+    for (const constraints of tries) {
       try {
-        const temp = await navigator.mediaDevices.getUserMedia(c);
-        temp.getTracks().forEach(t => t.stop());
+        const tempStream = await navigator.mediaDevices.getUserMedia(constraints);
+        tempStream.getTracks().forEach(t => t.stop());
         return true;
-      } catch (_) {}
+      } catch (err) {
+        console.warn('Permission try failed:', err.name, err.message);
+      }
     }
     return false;
   }
 
   async function listCameras(showAlertOnFail = false) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) {
-      if (showAlertOnFail) alert('Browserul nu poate accesa camerele.');
+    if (!navigator.mediaDevices?.enumerateDevices) {
+      if (showAlertOnFail) alert('Browserul nu suportă enumerateDevices.');
       return [];
     }
+
+    if (!isSecureContext()) {
+      if (showAlertOnFail) {
+        alert('Camera funcționează doar pe HTTPS sau localhost.\nDeschide aplicația prin http://localhost sau pe un server securizat.');
+      }
+      return [];
+    }
+
     try {
-      if (!stream) await requestTemporaryPermission();
+      // Cerem permisiunea dacă nu avem încă stream activ (necesar pentru labels)
+      if (!stream) {
+        const ok = await requestCameraPermission();
+        if (!ok && showAlertOnFail) {
+          alert('Permisiunea pentru cameră a fost refuzată sau nu este disponibilă.\nVerifică setările browserului (iconița de lacăt din bara de adrese).');
+        }
+      }
+
       const devices = await navigator.mediaDevices.enumerateDevices();
       const videoDevices = devices.filter(d => d.kind === 'videoinput');
-      const prevSelected = (cameraSelect && cameraSelect.value) || localStorage.getItem('photobooth_last_cam_id') || '';
+
+      const prevSelected =
+        (cameraSelect && cameraSelect.value) ||
+        localStorage.getItem('photobooth_last_cam_id') ||
+        '';
 
       if (cameraSelect) {
         cameraSelect.innerHTML = '<option value="">Selectează camera...</option>';
+
         videoDevices.forEach((d, i) => {
           const opt = document.createElement('option');
           opt.value = d.deviceId;
           const label = d.label || `Cameră ${i + 1}`;
-          const isDslr = /canon|nikon|sony|eos|webcam utility|obs|virtual|capture|usb/i.test(label);
-          opt.textContent = isDslr ? `📷 ${label}` : label;
+          // Marcăm camerele externe / DSLR / virtuale
+          const isExternal = /canon|nikon|sony|eos|webcam utility|obs|virtual|capture|usb|logitech|razer/i.test(label);
+          opt.textContent = isExternal ? `📷 ${label}` : label;
           cameraSelect.appendChild(opt);
         });
 
@@ -290,74 +320,143 @@
           const hasPrev = videoDevices.some(d => d.deviceId === prevSelected);
           if (hasPrev) {
             cameraSelect.value = prevSelected;
-          } else if (videoDevices.length === 1) {
-            cameraSelect.value = videoDevices[0].deviceId;
           } else {
-            const dslrCam = videoDevices.find(d => /canon|nikon|sony|eos|webcam utility|obs|capture/i.test(d.label || ''));
-            cameraSelect.value = dslrCam ? dslrCam.deviceId : videoDevices[0].deviceId;
+            // Preferăm camera integrată a laptopului (de obicei prima sau cea fără "USB"/external)
+            const integrated = videoDevices.find(d => {
+              const l = (d.label || '').toLowerCase();
+              return !/usb|logitech|razer|canon|nikon|sony|eos|obs|virtual|capture/i.test(l);
+            });
+            cameraSelect.value = (integrated || videoDevices[0]).deviceId;
           }
         }
       }
 
       if (videoDevices.length === 0 && showAlertOnFail) {
-        alert('Nu a fost găsită nicio cameră conectată.');
+        alert('Nu a fost găsită nicio cameră.\n\nVerifică:\n• Camera este conectată / activată\n• Nu e folosită de altă aplicație (Zoom, Teams, OBS)\n• Permisiunile din browser');
       }
+
       return videoDevices;
     } catch (err) {
       console.error('Camera list error', err);
+      if (showAlertOnFail) alert('Eroare la listarea camerelor: ' + (err.message || err.name));
       return [];
     }
   }
 
-  async function startCamera(deviceId, isRetry = false) {
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-      alert('Accesul la cameră este blocat de browser!');
+  async function startCamera(deviceId = '', isRetry = false) {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      alert('Browserul nu suportă getUserMedia / accesul la cameră.');
+      return;
+    }
+
+    if (!isSecureContext()) {
+      alert('Camera necesită HTTPS sau localhost.\nRulează aplicația pe un server local (ex: Live Server, python -m http.server).');
       return;
     }
 
     stopCamera();
     if (!isRetry) reconnectAttempts = 0;
 
+    // Dacă nu avem deviceId, încercăm să listăm și să alegem unul
     if (!deviceId) {
       const devs = await listCameras(false);
-      if (cameraSelect && cameraSelect.value) deviceId = cameraSelect.value;
+      if (cameraSelect?.value) deviceId = cameraSelect.value;
       else if (devs.length > 0) deviceId = devs[0].deviceId;
     }
 
+    // Constrângeri – de la cele mai stricte la cele mai permisive
     const constraintsList = [];
+
     if (deviceId) {
+      // ideal în loc de exact – mai tolerant
       constraintsList.push(
-        { video: { deviceId: { exact: deviceId }, width: { ideal: 1280, max: 1280 }, height: { ideal: 720, max: 720 }, frameRate: { ideal: 24, max: 30 } }, audio: false },
-        { video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
-        { video: { deviceId: { exact: deviceId } }, audio: false }
+        {
+          video: {
+            deviceId: { ideal: deviceId },
+            width: { ideal: 1280 },
+            height: { ideal: 720 },
+            frameRate: { ideal: 30, max: 30 }
+          },
+          audio: false
+        },
+        {
+          video: {
+            deviceId: { ideal: deviceId },
+            width: { ideal: 640 },
+            height: { ideal: 480 }
+          },
+          audio: false
+        },
+        {
+          video: { deviceId: { ideal: deviceId } },
+          audio: false
+        }
       );
     }
+
+    // Fallback-uri fără deviceId
     constraintsList.push(
-      { video: { width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      {
+        video: {
+          facingMode: 'user',
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: false
+      },
+      {
+        video: {
+          width: { ideal: 1280 },
+          height: { ideal: 720 }
+        },
+        audio: false
+      },
       { video: true, audio: false }
     );
 
     let lastError = null;
+
     for (const constraints of constraintsList) {
       try {
         stream = await navigator.mediaDevices.getUserMedia(constraints);
         video.srcObject = stream;
-        try { await video.play(); } catch (_) {}
-        await waitForVideoFrames(video, 5000);
+
+        // Important pe unele browsere / dispozitive
+        video.muted = true;
+        video.playsInline = true;
+
+        try {
+          await video.play();
+        } catch (playErr) {
+          console.warn('video.play() warning:', playErr);
+        }
+
+        await waitForVideoFrames(video, 6000);
 
         const activeTrack = stream.getVideoTracks()[0];
-        const actualId = activeTrack?.getSettings?.().deviceId || deviceId || '';
+        const settings = activeTrack?.getSettings?.() || {};
+        const actualId = settings.deviceId || deviceId || '';
+
         currentDeviceId = actualId || null;
 
+        // Re-listăm ca să avem labels actualizate
         await listCameras(false);
-        if (actualId && cameraSelect && Array.from(cameraSelect.options).some(o => o.value === actualId)) {
-          cameraSelect.value = actualId;
-          localStorage.setItem('photobooth_last_cam_id', actualId);
+
+        if (actualId && cameraSelect) {
+          const exists = Array.from(cameraSelect.options).some(o => o.value === actualId);
+          if (exists) {
+            cameraSelect.value = actualId;
+            localStorage.setItem('photobooth_last_cam_id', actualId);
+          }
         }
 
         startFreezeWatch();
+
         stream.getVideoTracks().forEach(track => {
-          track.onended = () => scheduleReconnect();
+          track.onended = () => {
+            console.warn('Track ended – programăm reconectare');
+            scheduleReconnect();
+          };
         });
 
         reconnectAttempts = 0;
@@ -365,18 +464,32 @@
         saveSettings();
         resetIdleTimer();
         updateLivePipelineState();
-        return;
+        return; // succes
       } catch (err) {
         lastError = err;
+        console.warn('getUserMedia failed with constraints:', constraints, err.name, err.message);
         stopCamera();
       }
     }
 
     updateCameraButton(false);
-    alert('Eroare cameră: ' + (lastError?.message || 'necunoscută'));
+
+    let msg = 'Nu s-a putut porni camera.';
+    if (lastError) {
+      if (lastError.name === 'NotAllowedError' || lastError.name === 'PermissionDeniedError') {
+        msg = 'Accesul la cameră a fost refuzat.\nApasă pe iconița de lacăt din bara de adrese și permite camera.';
+      } else if (lastError.name === 'NotFoundError' || lastError.name === 'DevicesNotFoundError') {
+        msg = 'Nicio cameră găsită. Verifică dacă e conectată și nu e folosită de altă aplicație.';
+      } else if (lastError.name === 'NotReadableError' || lastError.name === 'TrackStartError') {
+        msg = 'Camera este deja folosită de altă aplicație (Zoom, Teams, OBS etc.). Închide-le și reîncearcă.';
+      } else {
+        msg = 'Eroare cameră: ' + (lastError.message || lastError.name);
+      }
+    }
+    alert(msg);
   }
 
-  function waitForVideoFrames(videoEl, timeoutMs) {
+  function waitForVideoFrames(videoEl, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
       const start = Date.now();
       function check() {
@@ -455,7 +568,7 @@
       });
       stream = null;
     }
-    video.srcObject = null;
+    if (video) video.srcObject = null;
   }
 
   function updateCameraButton(running) {
@@ -465,16 +578,29 @@
       btnStartCamera.classList.add('primary');
     } else {
       btnStartCamera.textContent = '▶ Pornește cameră';
+      btnStartCamera.classList.remove('primary');
     }
   }
 
-  if (btnStartCamera) btnStartCamera.addEventListener('click', () => startCamera(cameraSelect ? cameraSelect.value : ''));
-  if (btnRefreshCameras) btnRefreshCameras.addEventListener('click', () => listCameras(true));
+  // Event listeners cameră
+  if (btnStartCamera) {
+    btnStartCamera.addEventListener('click', () => {
+      startCamera(cameraSelect ? cameraSelect.value : '');
+    });
+  }
+
+  if (btnRefreshCameras) {
+    btnRefreshCameras.addEventListener('click', async () => {
+      await listCameras(true);
+    });
+  }
+
   if (cameraSelect) {
     cameraSelect.addEventListener('change', () => {
       if (cameraSelect.value) {
         localStorage.setItem('photobooth_last_cam_id', cameraSelect.value);
         saveSettings();
+        // Dacă deja rulează, schimbă camera
         if (stream) startCamera(cameraSelect.value);
       }
     });
@@ -490,7 +616,7 @@
     if (selectTextFont) selectTextFont.value = textFontFamily;
     if (inputTextColor) inputTextColor.value = textColor;
     colorDots.forEach(dot => {
-      dot.classList.toggle('active', dot.dataset.color.toLowerCase() === textColor.toLowerCase());
+      dot.classList.toggle('active', (dot.dataset.color || '').toLowerCase() === textColor.toLowerCase());
     });
   }
 
@@ -624,6 +750,7 @@
   function highlightActiveBgTile() {
     presetBtns.forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.custom-bg-item').forEach(el => el.classList.remove('active'));
+
     if (activeBgType === 'none' || activeBgType === 'blur' || activeBgType === 'preset') {
       const btn = document.querySelector(`.bg-thumb[data-preset="${activeBgId}"]`);
       if (btn) btn.classList.add('active');
@@ -937,7 +1064,11 @@
 
       if (cutMode === 'autocut' && autocutReady && selfieSegmentation && !isSendingFrame) {
         isSendingFrame = true;
-        try { await selfieSegmentation.send({ image: video }); } catch (_) { isSendingFrame = false; }
+        try {
+          await selfieSegmentation.send({ image: video });
+        } catch (_) {
+          isSendingFrame = false;
+        }
       }
 
       compositeFrameToContext(liveCtx, w, h);
@@ -1081,7 +1212,9 @@
       if (!lastCaptureDataUrl) return;
       const win = window.open('', '_blank');
       if (!win) return;
-      win.document.write(`<html><body style="margin:0;display:flex;justify-content:center;align-items:center;"><img src="${lastCaptureDataUrl}" style="max-width:100%;max-height:100vh;" onload="window.print();window.close();" /></body></html>`);
+      win.document.write(
+        `<html><body style="margin:0;display:flex;justify-content:center;align-items:center;"><img src="${lastCaptureDataUrl}" style="max-width:100%;max-height:100vh;" onload="window.print();window.close();" /></body></html>`
+      );
       win.document.close();
     });
   }
@@ -1098,10 +1231,13 @@
     formData.append('file', dataUrl);
     formData.append('upload_preset', uPreset);
 
-    const res = await fetch(`https://api.cloudinary.com/v1_1/${encodeURIComponent(cName)}/image/upload`, {
-      method: 'POST',
-      body: formData
-    });
+    const res = await fetch(
+      `https://api.cloudinary.com/v1_1/${encodeURIComponent(cName)}/image/upload`,
+      {
+        method: 'POST',
+        body: formData
+      }
+    );
 
     if (!res.ok) {
       const errText = await res.text().catch(() => '');
@@ -1120,13 +1256,18 @@
     if (!qrCanvas) return;
 
     if (typeof QRCode !== 'undefined' && QRCode.toCanvas) {
-      QRCode.toCanvas(qrCanvas, value, {
-        width: 220,
-        margin: 2,
-        errorCorrectionLevel: 'M'
-      }, (err) => {
-        if (err) console.error('QR error:', err);
-      });
+      QRCode.toCanvas(
+        qrCanvas,
+        value,
+        {
+          width: 220,
+          margin: 2,
+          errorCorrectionLevel: 'M'
+        },
+        (err) => {
+          if (err) console.error('QR error:', err);
+        }
+      );
     }
   }
 
@@ -1179,7 +1320,10 @@
           : `Fotografia ta de la ${(inputEvent && inputEvent.value) || 'eveniment'} a fost salvată pe dispozitiv.`;
         window.open(`https://wa.me/?text=${encodeURIComponent(msg)}`, '_blank');
       } catch (_) {
-        window.open(`https://wa.me/?text=${encodeURIComponent('Fotografia ta de la eveniment a fost capturată!')}`, '_blank');
+        window.open(
+          `https://wa.me/?text=${encodeURIComponent('Fotografia ta de la eveniment a fost capturată!')}`,
+          '_blank'
+        );
       }
     });
   }
@@ -1277,7 +1421,7 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Enter' && document.activeElement.tagName !== 'INPUT') {
+    if (e.key === 'Enter' && document.activeElement?.tagName !== 'INPUT') {
       capturePhoto();
     }
   });
@@ -1374,7 +1518,22 @@
     }
   });
 
+  // ========== STARTUP ==========
   loadSavedState();
-  listCameras(false);
+
+  // Listăm camerele și încercăm să pornim automat (dacă e posibil)
+  (async () => {
+    await listCameras(false);
+
+    // Auto-start doar dacă avem o cameră selectată
+    const preferredId = cameraSelect?.value || localStorage.getItem('photobooth_last_cam_id') || '';
+    if (preferredId || (cameraSelect && cameraSelect.options.length > 1)) {
+      // Mic delay ca să se stabilizeze UI-ul
+      setTimeout(() => {
+        startCamera(preferredId || cameraSelect?.value || '');
+      }, 400);
+    }
+  })();
+
   resetIdleTimer();
 })();
